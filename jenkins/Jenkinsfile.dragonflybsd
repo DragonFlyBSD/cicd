@@ -1,8 +1,19 @@
 // DragonFlyBSD: main repository build pipeline (Jenkins job "DragonFlyBSD").
-// Builds master: buildworld, buildkernel, a package-less nrelease ISO, then
-// installworld/installkernel into a scratch DESTDIR.
-// Loaded from cicd ("Pipeline script from SCM"), so scm is cicd: skip the
-// implicit checkout and fetch the DragonFly source explicitly.
+// Builds one DragonFly branch: buildworld, buildkernel, a package-less
+// nrelease ISO, then installworld/installkernel into a scratch DESTDIR.
+// Run from a Multibranch job on dragonfly.git whose name filter selects
+// master and the supported DragonFly_RELEASE_x_y branches; the branch comes
+// from BRANCH_NAME. The file is loaded from cicd (Remote Jenkinsfile
+// Provider), so scm is cicd: skip the implicit checkout and fetch the
+// DragonFly source explicitly. See docs/dragonflybsd-builds.md.
+
+def sourceBranch() {
+    String branch = env.BRANCH_NAME
+    if (branch != 'master' && !(branch ==~ /DragonFly_RELEASE_\d+_\d+/)) {
+        error("Unsupported branch '${branch}': expected master or DragonFly_RELEASE_x_y")
+    }
+    return branch
+}
 
 pipeline {
     agent { label 'dragonflybsd-nvmm large' }
@@ -17,9 +28,11 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                checkout([$class: 'GitSCM', branches: [[name: '*/master']],
-                browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
-                extensions: [], userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]])
+                script {
+                    checkout([$class: 'GitSCM', branches: [[name: "*/${sourceBranch()}"]],
+                    browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                    extensions: [], userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]])
+                }
             }
         }
 

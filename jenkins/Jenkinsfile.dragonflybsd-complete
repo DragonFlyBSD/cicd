@@ -1,10 +1,21 @@
 // dragonflybsd-complete: complete build of DragonFly BSD artifacts (Jenkins
-// job "dragonflybsd-complete"). Builds world and kernel from master once, ships
-// /usr/obj through the obj cache on pkgbox64, then builds the nrelease ISO/IMG
-// and a world tarball in parallel and uploads them as DEV snapshots.
-// Loaded from cicd ("Pipeline script from SCM"), so scm is cicd: skip the
-// implicit checkout in every stage agent and fetch the DragonFly source
-// explicitly.
+// job "dragonflybsd-complete"). Builds world and kernel of one branch once,
+// ships /usr/obj through the obj cache on pkgbox64, then builds the nrelease
+// ISO/IMG and a world tarball in parallel and uploads them as snapshots:
+// DEV for master, REL for a DragonFly_RELEASE_x_y branch.
+// Run from a Multibranch job on dragonfly.git whose name filter selects the
+// branches to build; the branch comes from BRANCH_NAME. The file is loaded
+// from cicd (Remote Jenkinsfile Provider), so scm is cicd: skip the implicit
+// checkout in every stage agent and fetch the DragonFly source explicitly.
+// See docs/dragonflybsd-builds.md.
+
+def sourceBranch() {
+    String branch = env.BRANCH_NAME
+    if (branch != 'master' && !(branch ==~ /DragonFly_RELEASE_\d+_\d+/)) {
+        error("Unsupported branch '${branch}': expected master or DragonFly_RELEASE_x_y")
+    }
+    return branch
+}
 
 pipeline {
     agent none
@@ -42,13 +53,15 @@ pipeline {
                 }
                 stage('Checkout') {
                     steps {
-                        checkout([
-                            $class: 'GitSCM',
-                            branches: [[name: '*/master']],
-                            browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
-                            extensions: [],
-                            userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
-                        ])
+                        script {
+                            checkout([
+                                $class: 'GitSCM',
+                                branches: [[name: "*/${sourceBranch()}"]],
+                                browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                                extensions: [],
+                                userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
+                            ])
+                        }
                     }
                 }
                 stage('Compute metadata') {
@@ -82,7 +95,9 @@ pipeline {
                             ).trim()
                             env.OBJ_ARCHIVE = "obj-${env.GIT_SHA}-${env.TARGET_ARCH}-${env.CONFIG_HASH}.tar.zst"
                             env.OBJ_META = "${env.OBJ_ARCHIVE}.meta"
-                            env.RELEASE_BASENAME = "DragonFly-${env.TARGET_ARCH}-${env.BUILD_DATE}-DEV-${env.VERSION}"
+                            // Same DEV/REL short form newvers.sh writes into vers.txt.
+                            env.SNAPSHOT_KIND = sourceBranch() == 'master' ? 'DEV' : 'REL'
+                            env.RELEASE_BASENAME = "DragonFly-${env.TARGET_ARCH}-${env.BUILD_DATE}-${env.SNAPSHOT_KIND}-${env.VERSION}"
                             env.IMG_ARTIFACT = "${env.RELEASE_BASENAME}.img.bz2"
                             env.ISO_ARTIFACT = "${env.RELEASE_BASENAME}.iso.bz2"
                             env.WORLD_ARTIFACT = "${env.RELEASE_BASENAME}.world.tar.gz"
@@ -185,7 +200,9 @@ pipeline {
                             usernameVariable: 'RSYNC_USER',
                             passwordVariable: 'RSYNC_PASSWORD'
                         )]) {
-                            sh 'pkg install -y mkisofs rsync'
+                            // nrelease builds the ISO with makefs(8) since 6.6; it
+                            // no longer needs cdrtools' mkisofs.
+                            sh 'pkg install -y rsync'
                             sh 'cd /usr && make dports-create-shallow'
                             sh '''
                                 mkdir -p "${WORKSPACE}/resources"

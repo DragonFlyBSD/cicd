@@ -12,12 +12,14 @@ of the DragonFly repo for testing, not the canonical repository.
 
 ```
 jenkins/
-  Jenkinsfile.dragonflybsd             Main repository build of master (job
+  Jenkinsfile.dragonflybsd             Main repository build (job
                                        "DragonFlyBSD"): world, kernel, and a
-                                       package-less nrelease ISO.
-  Jenkinsfile.dragonflybsd-complete    Complete master build (job
+                                       package-less nrelease ISO, for master
+                                       and the release branch (Multibranch).
+  Jenkinsfile.dragonflybsd-complete    Complete build (job
                                        "dragonflybsd-complete"): ISO/IMG and
-                                       world tarball, uploaded as DEV snapshots.
+                                       world tarball, uploaded as DEV (master)
+                                       or REL (release branch) snapshots.
   Jenkinsfile.release-git              Release Git-workflow pipeline (derived
                                        from the release-rehearsal pipeline).
   Jenkinsfile.rust-bootstrap-ci        PR CI for rust-bootstrap-dragonfly, built
@@ -26,6 +28,8 @@ jenkins/
   active-choices/                      Reference copies of the Active Choices
                                        parameter scripts (BASE_BRANCH).
 docs/
+  dragonflybsd-builds.md               Source build pipelines: branches and
+                                       Multibranch job setup.
   release-pipeline.md                  Design/plan for the release pipeline.
   signing.md                           Release signing model and known keys.
   rust-bootstrap-ci.md                 How rust-bootstrap-dragonfly PRs are
