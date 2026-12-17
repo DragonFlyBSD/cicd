@@ -15,6 +15,9 @@ jenkins/
   Jenkinsfile.dragonflybsd             Main repository build of master (job
                                        "DragonFlyBSD"): world, kernel, and a
                                        package-less nrelease ISO.
+  Jenkinsfile.dragonflybsd-complete    Complete master build (job
+                                       "dragonflybsd-complete"): ISO/IMG and
+                                       world tarball, uploaded as DEV snapshots.
   Jenkinsfile.release-git              Release Git-workflow pipeline (derived
                                        from the release-rehearsal pipeline).
   Jenkinsfile.rust-bootstrap-ci        PR CI for rust-bootstrap-dragonfly, built

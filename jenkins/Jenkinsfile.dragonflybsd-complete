@@ -1,0 +1,284 @@
+// dragonflybsd-complete: complete build of DragonFly BSD artifacts (Jenkins
+// job "dragonflybsd-complete"). Builds world and kernel from master once, ships
+// /usr/obj through the obj cache on pkgbox64, then builds the nrelease ISO/IMG
+// and a world tarball in parallel and uploads them as DEV snapshots.
+// Loaded from cicd ("Pipeline script from SCM"), so scm is cicd: skip the
+// implicit checkout in every stage agent and fetch the DragonFly source
+// explicitly.
+
+pipeline {
+    agent none
+    options {
+        disableConcurrentBuilds()
+        skipDefaultCheckout(true)
+    }
+    environment {
+        MAKE_JOBS = '8'
+        TARGET_ARCH = 'x86_64'
+        OBJROOT = '/usr/obj'
+        RSYNCD_HOST = 'pkgbox64.dragonflybsd.org'
+        RSYNCD_MODULE = 'assets-upload'
+        RSYNCD_OBJ_PATH = 'obj-cache'
+        RSYNCD_ASSET_PATH = 'releases'
+    }
+    stages {
+        stage('Base build') {
+            agent {
+                node {
+                    label 'dragonflybsd-nvmm large'
+                    customWorkspace '/usr/src'
+                }
+            }
+            stages {
+                stage('Prepare workspace') {
+                    steps {
+                        sh '''
+                            chflags -R noschg /usr/obj || true
+                            rm -rf /usr/obj/*
+                            rm -rf /usr/src/*
+                            mkdir -p /usr/src
+                        '''
+                    }
+                }
+                stage('Checkout') {
+                    steps {
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: '*/master']],
+                            browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                            extensions: [],
+                            userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
+                        ])
+                    }
+                }
+                stage('Compute metadata') {
+                    steps {
+                        script {
+                            env.GIT_SHA = sh(
+                                script: 'git rev-parse HEAD',
+                                returnStdout: true
+                            ).trim()
+                            env.VERSION = sh(
+                                script: 'git describe --tags --always --dirty || git rev-parse --short HEAD',
+                                returnStdout: true
+                            ).trim()
+                            env.BUILD_DATE = sh(
+                                script: 'date -u +%Y%m%d',
+                                returnStdout: true
+                            ).trim()
+                            env.MAKE_CONF_HASH = sh(
+                                script: 'if [ -f /etc/make.conf ]; then sha256 -q /etc/make.conf; else printf none; fi',
+                                returnStdout: true
+                            ).trim()
+                            env.CONFIG_HASH = sh(
+                                script: '''
+                                    printf '%s\n' \
+                                        "TARGET_ARCH=${TARGET_ARCH}" \
+                                        "OBJROOT=${OBJROOT}" \
+                                        "MAKE_CONF_HASH=${MAKE_CONF_HASH}" \
+                                        | sha256 -q
+                                ''',
+                                returnStdout: true
+                            ).trim()
+                            env.OBJ_ARCHIVE = "obj-${env.GIT_SHA}-${env.TARGET_ARCH}-${env.CONFIG_HASH}.tar.zst"
+                            env.OBJ_META = "${env.OBJ_ARCHIVE}.meta"
+                            env.RELEASE_BASENAME = "DragonFly-${env.TARGET_ARCH}-${env.BUILD_DATE}-DEV-${env.VERSION}"
+                            env.IMG_ARTIFACT = "${env.RELEASE_BASENAME}.img.bz2"
+                            env.ISO_ARTIFACT = "${env.RELEASE_BASENAME}.iso.bz2"
+                            env.WORLD_ARTIFACT = "${env.RELEASE_BASENAME}.world.tar.gz"
+                        }
+                    }
+                }
+                stage('Buildworld') {
+                    steps {
+                        sh 'env MAKEOBJDIRPREFIX=${OBJROOT} make -j${MAKE_JOBS} buildworld'
+                    }
+                }
+                stage('Buildkernel') {
+                    steps {
+                        sh 'env MAKEOBJDIRPREFIX=${OBJROOT} make -j${MAKE_JOBS} buildkernel'
+                    }
+                }
+                stage('Package obj cache') {
+                    steps {
+                        sh '''
+                            mkdir -p "${WORKSPACE}/resources"
+                            tar --format pax --fflags --zstd -cpf \
+                                "${WORKSPACE}/resources/${OBJ_ARCHIVE}" \
+                                -C / usr/obj
+                            {
+                                printf 'git_sha=%s\n' "${GIT_SHA}"
+                                printf 'version=%s\n' "${VERSION}"
+                                printf 'build_date=%s\n' "${BUILD_DATE}"
+                                printf 'target_arch=%s\n' "${TARGET_ARCH}"
+                                printf 'objroot=%s\n' "${OBJROOT}"
+                                printf 'source_path=%s\n' "${WORKSPACE}"
+                                printf 'make_conf_hash=%s\n' "${MAKE_CONF_HASH}"
+                                printf 'config_hash=%s\n' "${CONFIG_HASH}"
+                                printf 'created_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+                            } > "${WORKSPACE}/resources/${OBJ_META}"
+                            cd "${WORKSPACE}/resources" && sha256 -r "${OBJ_ARCHIVE}" > "${OBJ_ARCHIVE}.sha256"
+                        '''
+                    }
+                }
+                stage('Upload obj cache') {
+                    steps {
+                        withCredentials([usernamePassword(
+                            credentialsId: 'RSYNC_PKGBOX64_ASSETS',
+                            usernameVariable: 'RSYNC_USER',
+                            passwordVariable: 'RSYNC_PASSWORD'
+                        )]) {
+                            sh 'pkg install -y rsync'
+                            sh '''
+                                rsync -av \
+                                    "${WORKSPACE}/resources/${OBJ_ARCHIVE}" \
+                                    "${WORKSPACE}/resources/${OBJ_ARCHIVE}.sha256" \
+                                    "${WORKSPACE}/resources/${OBJ_META}" \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/"
+                            '''
+                        }
+                    }
+                }
+                stage('Clear flags for cleanup') {
+                    steps {
+                        sh 'chflags -R noschg ${OBJROOT}'
+                    }
+                }
+            }
+            post {
+                always {
+                    cleanWs(
+                        cleanWhenNotBuilt: false,
+                        deleteDirs: true,
+                        disableDeferredWipeout: true,
+                        notFailBuild: true
+                    )
+                }
+            }
+        }
+        stage('Artifacts') {
+            failFast true
+            parallel {
+                stage('Create nrelease ISO/IMG') {
+                    agent {
+                        node {
+                            label 'dragonflybsd-nvmm medium'
+                            customWorkspace '/usr/src'
+                        }
+                    }
+                    steps {
+                        sh '''
+                            chflags -R noschg /usr/obj || true
+                            rm -rf /usr/obj/*
+                            rm -rf /usr/src/*
+                            mkdir -p /usr/src
+                        '''
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "${GIT_SHA}"]],
+                            browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                            extensions: [],
+                            userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
+                        ])
+                        withCredentials([usernamePassword(
+                            credentialsId: 'RSYNC_PKGBOX64_ASSETS',
+                            usernameVariable: 'RSYNC_USER',
+                            passwordVariable: 'RSYNC_PASSWORD'
+                        )]) {
+                            sh 'pkg install -y mkisofs rsync'
+                            sh 'cd /usr && make dports-create-shallow'
+                            sh '''
+                                mkdir -p "${WORKSPACE}/resources"
+                                rsync -av \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_ARCHIVE}" \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_META}" \
+                                    "${WORKSPACE}/resources/"
+                                tar -xpf "${WORKSPACE}/resources/${OBJ_ARCHIVE}" -C /
+                                cd nrelease
+                                env MAKEOBJDIRPREFIX=${OBJROOT} make quick
+                                bzip2 -9c "${OBJROOT}/release/dfly.img" > "${WORKSPACE}/resources/${IMG_ARTIFACT}"
+                                bzip2 -9c "${OBJROOT}/release/dfly.iso" > "${WORKSPACE}/resources/${ISO_ARTIFACT}"
+                                cd "${WORKSPACE}/resources"
+                                sha256 -r "${IMG_ARTIFACT}" > "${IMG_ARTIFACT}.sha256"
+                                sha256 -r "${ISO_ARTIFACT}" > "${ISO_ARTIFACT}.sha256"
+                                rsync -av \
+                                    "${IMG_ARTIFACT}" \
+                                    "${IMG_ARTIFACT}.sha256" \
+                                    "${ISO_ARTIFACT}" \
+                                    "${ISO_ARTIFACT}.sha256" \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_ASSET_PATH}/"
+                            '''
+                        }
+                    }
+                    post {
+                        always {
+                            cleanWs(
+                                cleanWhenNotBuilt: false,
+                                deleteDirs: true,
+                                disableDeferredWipeout: true,
+                                notFailBuild: true
+                            )
+                        }
+                    }
+                }
+                stage('Package world') {
+                    agent {
+                        node {
+                            label 'dragonflybsd-nvmm medium'
+                            customWorkspace '/usr/src'
+                        }
+                    }
+                    steps {
+                        sh '''
+                            chflags -R noschg /usr/obj || true
+                            rm -rf /usr/obj/*
+                            rm -rf /usr/src/*
+                            mkdir -p /usr/src
+                        '''
+                        checkout([
+                            $class: 'GitSCM',
+                            branches: [[name: "${GIT_SHA}"]],
+                            browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                            extensions: [],
+                            userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
+                        ])
+                        withCredentials([usernamePassword(
+                            credentialsId: 'RSYNC_PKGBOX64_ASSETS',
+                            usernameVariable: 'RSYNC_USER',
+                            passwordVariable: 'RSYNC_PASSWORD'
+                        )]) {
+                            sh 'pkg install -y rsync'
+                            sh '''
+                                mkdir -p "${WORKSPACE}/resources" "${WORKSPACE}/destdir"
+                                rsync -av \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_ARCHIVE}" \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_META}" \
+                                    "${WORKSPACE}/resources/"
+                                tar -xpf "${WORKSPACE}/resources/${OBJ_ARCHIVE}" -C /
+                                env MAKEOBJDIRPREFIX=${OBJROOT} make installworld NO_BACKUP= DESTDIR="${WORKSPACE}/destdir"
+                                cd etc && env MAKEOBJDIRPREFIX=${OBJROOT} make distribution DESTDIR="${WORKSPACE}/destdir"
+                                tar --format pax --fflags -C "${WORKSPACE}/destdir" -cvzpf "${WORKSPACE}/resources/${WORLD_ARTIFACT}" .
+                                cd "${WORKSPACE}/resources"
+                                sha256 -r "${WORLD_ARTIFACT}" > "${WORLD_ARTIFACT}.sha256"
+                                rsync -av \
+                                    "${WORLD_ARTIFACT}" \
+                                    "${WORLD_ARTIFACT}.sha256" \
+                                    "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_ASSET_PATH}/"
+                            '''
+                        }
+                    }
+                    post {
+                        always {
+                            cleanWs(
+                                cleanWhenNotBuilt: false,
+                                deleteDirs: true,
+                                disableDeferredWipeout: true,
+                                notFailBuild: true
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
