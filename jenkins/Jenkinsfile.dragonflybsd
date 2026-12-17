@@ -1,0 +1,74 @@
+// DragonFlyBSD: main repository build pipeline (Jenkins job "DragonFlyBSD").
+// Builds master: buildworld, buildkernel, a package-less nrelease ISO, then
+// installworld/installkernel into a scratch DESTDIR.
+// Loaded from cicd ("Pipeline script from SCM"), so scm is cicd: skip the
+// implicit checkout and fetch the DragonFly source explicitly.
+
+pipeline {
+    agent { label 'dragonflybsd-nvmm large' }
+
+    options {
+        skipDefaultCheckout(true)
+    }
+
+    environment {
+        MAKE_JOBS = '8'
+    }
+    stages {
+        stage('Checkout') {
+            steps {
+                checkout([$class: 'GitSCM', branches: [[name: '*/master']],
+                browser: [$class: 'GitWeb', repoUrl: 'https://gitweb.dragonflybsd.org/dragonfly.git'],
+                extensions: [], userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]])
+            }
+        }
+
+        stage('Buildworld') {
+            steps {
+                sh 'make -j${MAKE_JOBS} buildworld'
+            }
+        }
+
+        stage('Buildkernel') {
+            steps {
+                sh 'make -j${MAKE_JOBS} buildkernel'
+            }
+        }
+
+        stage('Release') {
+            steps {
+                sh 'cd nrelease && make nopkgs quick'
+            }
+        }
+
+        stage('Installworld') {
+            steps {
+                sh 'mkdir -p ${WORKSPACE}/destdir'
+                sh 'make installworld NO_BACKUP= DESTDIR=${WORKSPACE}/destdir'
+            }
+        }
+
+        stage('Installkernel') {
+            steps {
+                sh 'mkdir -p ${WORKSPACE}/destdir'
+                sh 'make installkernel DESTDIR=${WORKSPACE}/destdir'
+            }
+        }
+
+        stage('Remove schg flags') {
+            steps {
+                sh 'chflags -R noschg ${WORKSPACE}/destdir'
+            }
+        }
+
+    }
+    post {
+        // Clean after build
+        always {
+            cleanWs(cleanWhenNotBuilt: false,
+                    deleteDirs: true,
+                    disableDeferredWipeout: true,
+                    notFailBuild: true)
+        }
+    }
+}
