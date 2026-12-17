@@ -41,18 +41,15 @@ pipeline {
                 }
             }
             stages {
-                stage('Prepare workspace') {
+                // Prepare the workspace, check out, and compute build metadata.
+                stage('Checkout') {
                     steps {
-                        sh '''
+                        sh(label: 'Prepare workspace', script: '''
                             chflags -R noschg /usr/obj || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
-                        '''
-                    }
-                }
-                stage('Checkout') {
-                    steps {
+                        ''')
                         script {
                             checkout([
                                 $class: 'GitSCM',
@@ -61,12 +58,6 @@ pipeline {
                                 extensions: [],
                                 userRemoteConfigs: [[url: 'git://git.dragonflybsd.org/dragonfly.git']]
                             ])
-                        }
-                    }
-                }
-                stage('Compute metadata') {
-                    steps {
-                        script {
                             env.GIT_SHA = sh(
                                 script: 'git rev-parse HEAD',
                                 returnStdout: true
@@ -84,6 +75,7 @@ pipeline {
                                 returnStdout: true
                             ).trim()
                             env.CONFIG_HASH = sh(
+                                label: 'Config hash',
                                 script: '''
                                     printf '%s\n' \
                                         "TARGET_ARCH=${TARGET_ARCH}" \
@@ -116,7 +108,7 @@ pipeline {
                 }
                 stage('Package obj cache') {
                     steps {
-                        sh '''
+                        sh(label: 'Archive /usr/obj and metadata', script: '''
                             mkdir -p "${WORKSPACE}/resources"
                             tar --format pax --fflags --zstd -cpf \
                                 "${WORKSPACE}/resources/${OBJ_ARCHIVE}" \
@@ -133,7 +125,7 @@ pipeline {
                                 printf 'created_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
                             } > "${WORKSPACE}/resources/${OBJ_META}"
                             cd "${WORKSPACE}/resources" && sha256 -r "${OBJ_ARCHIVE}" > "${OBJ_ARCHIVE}.sha256"
-                        '''
+                        ''')
                     }
                 }
                 stage('Upload obj cache') {
@@ -144,19 +136,15 @@ pipeline {
                             passwordVariable: 'RSYNC_PASSWORD'
                         )]) {
                             sh 'pkg install -y rsync'
-                            sh '''
+                            sh(label: 'Upload obj cache', script: '''
                                 rsync -av \
                                     "${WORKSPACE}/resources/${OBJ_ARCHIVE}" \
                                     "${WORKSPACE}/resources/${OBJ_ARCHIVE}.sha256" \
                                     "${WORKSPACE}/resources/${OBJ_META}" \
                                     "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/"
-                            '''
+                            ''')
                         }
-                    }
-                }
-                stage('Clear flags for cleanup') {
-                    steps {
-                        sh 'chflags -R noschg ${OBJROOT}'
+                        sh(label: 'Clear flags for cleanup', script: 'chflags -R noschg ${OBJROOT}')
                     }
                 }
             }
@@ -182,12 +170,12 @@ pipeline {
                         }
                     }
                     steps {
-                        sh '''
+                        sh(label: 'Prepare workspace', script: '''
                             chflags -R noschg /usr/obj || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
-                        '''
+                        ''')
                         checkout([
                             $class: 'GitSCM',
                             branches: [[name: "${GIT_SHA}"]],
@@ -204,7 +192,7 @@ pipeline {
                             // no longer needs cdrtools' mkisofs.
                             sh 'pkg install -y rsync'
                             sh 'cd /usr && make dports-create-shallow'
-                            sh '''
+                            sh(label: 'Fetch obj cache, build nrelease ISO/IMG, upload', script: '''
                                 mkdir -p "${WORKSPACE}/resources"
                                 rsync -av \
                                     "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_ARCHIVE}" \
@@ -224,7 +212,7 @@ pipeline {
                                     "${ISO_ARTIFACT}" \
                                     "${ISO_ARTIFACT}.sha256" \
                                     "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_ASSET_PATH}/"
-                            '''
+                            ''')
                         }
                     }
                     post {
@@ -246,12 +234,12 @@ pipeline {
                         }
                     }
                     steps {
-                        sh '''
+                        sh(label: 'Prepare workspace', script: '''
                             chflags -R noschg /usr/obj || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
-                        '''
+                        ''')
                         checkout([
                             $class: 'GitSCM',
                             branches: [[name: "${GIT_SHA}"]],
@@ -265,7 +253,7 @@ pipeline {
                             passwordVariable: 'RSYNC_PASSWORD'
                         )]) {
                             sh 'pkg install -y rsync'
-                            sh '''
+                            sh(label: 'Fetch obj cache, package world, upload', script: '''
                                 mkdir -p "${WORKSPACE}/resources" "${WORKSPACE}/destdir"
                                 rsync -av \
                                     "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_OBJ_PATH}/${OBJ_ARCHIVE}" \
@@ -281,7 +269,7 @@ pipeline {
                                     "${WORLD_ARTIFACT}" \
                                     "${WORLD_ARTIFACT}.sha256" \
                                     "rsync://${RSYNC_USER}@${RSYNCD_HOST}/${RSYNCD_MODULE}/${RSYNCD_ASSET_PATH}/"
-                            '''
+                            ''')
                         }
                     }
                     post {
