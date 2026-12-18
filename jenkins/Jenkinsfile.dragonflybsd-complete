@@ -7,6 +7,9 @@
 // branches to build; the branch comes from BRANCH_NAME. The file is loaded
 // from cicd (Remote Jenkinsfile Provider), so scm is cicd: skip the implicit
 // checkout in every stage agent and fetch the DragonFly source explicitly.
+// Agents are reused across builds and branches, so each stage starts by
+// clearing what an earlier build left behind, schg files included (the
+// Package world DESTDIR is /usr/src/destdir).
 // See docs/dragonflybsd-builds.md.
 
 def sourceBranch() {
@@ -45,7 +48,7 @@ pipeline {
                 stage('Checkout') {
                     steps {
                         sh(label: 'Prepare workspace', script: '''
-                            chflags -R noschg /usr/obj || true
+                            chflags -R noschg /usr/obj /usr/src || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
@@ -171,7 +174,7 @@ pipeline {
                     }
                     steps {
                         sh(label: 'Prepare workspace', script: '''
-                            chflags -R noschg /usr/obj || true
+                            chflags -R noschg /usr/obj /usr/src || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
@@ -191,7 +194,8 @@ pipeline {
                             // nrelease builds the ISO with makefs(8) since 6.6; it
                             // no longer needs cdrtools' mkisofs.
                             sh 'pkg install -y rsync'
-                            sh 'cd /usr && make dports-create-shallow'
+                            // dports-create refuses to clone over an existing tree.
+                            sh(label: 'Clone dports', script: 'rm -rf /usr/dports && cd /usr && make dports-create-shallow')
                             sh(label: 'Fetch obj cache, build nrelease ISO/IMG, upload', script: '''
                                 mkdir -p "${WORKSPACE}/resources"
                                 rsync -av \
@@ -235,7 +239,7 @@ pipeline {
                     }
                     steps {
                         sh(label: 'Prepare workspace', script: '''
-                            chflags -R noschg /usr/obj || true
+                            chflags -R noschg /usr/obj /usr/src || true
                             rm -rf /usr/obj/*
                             rm -rf /usr/src/*
                             mkdir -p /usr/src
@@ -274,6 +278,8 @@ pipeline {
                     }
                     post {
                         always {
+                            // installworld leaves schg files that cleanWs cannot delete.
+                            sh(label: 'Clear flags for cleanup', script: 'chflags -R noschg "${WORKSPACE}/destdir" || true')
                             cleanWs(
                                 cleanWhenNotBuilt: false,
                                 deleteDirs: true,
